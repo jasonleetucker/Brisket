@@ -1,0 +1,962 @@
+import React, { useState, useEffect } from 'react';
+import { 
+  DollarSign, 
+  Loader2, 
+  AlertCircle, 
+  Crown, 
+  Wallet, 
+  Ghost, 
+  ThumbsDown, 
+  Medal, 
+  Star,
+  User,
+  Flame,
+  Shield,
+  Sparkles,
+  Briefcase,
+  ArrowRightLeft,
+  Gavel,
+  History,
+  TrendingUp
+} from 'lucide-react';
+
+const Card = ({ children, className = "" }) => (
+  <div className={`bg-slate-800 border border-slate-700 rounded-xl shadow-lg overflow-hidden ${className}`}>
+    {children}
+  </div>
+);
+
+export default function SleeperLeagueApp() {
+  const [leagueId, setLeagueId] = useState('1180092661344120832');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  
+  // Data States
+  const [leagueData, setLeagueData] = useState(null);
+  const [moneyLeaders, setMoneyLeaders] = useState([]);
+  const [slurperLeaders, setSlurperLeaders] = useState([]);
+  const [rosters, setRosters] = useState([]);
+  const [usersMap, setUsersMap] = useState({});
+  const [allPlayerScores, setAllPlayerScores] = useState({}); 
+  
+  // Awards State
+  const [nflPlayers, setNflPlayers] = useState(null);
+  const [loadingPlayers, setLoadingPlayers] = useState(false);
+  
+  // Candidates
+  const [mvpCandidates, setMvpCandidates] = useState([]);
+  const [opoyCandidates, setOpoyCandidates] = useState([]);
+  const [dpoyCandidates, setDpoyCandidates] = useState([]);
+  const [rotyCandidates, setRotyCandidates] = useState([]);
+  const [motyCandidates, setMotyCandidates] = useState([]); 
+  const [phdottWinner, setPhdottWinner] = useState(null);
+
+  // Past Awards (2024)
+  const [pastLoading, setPastLoading] = useState(false);
+  const [pastAwards, setPastAwards] = useState(null); 
+
+  // Global Data
+  const [activeTab, setActiveTab] = useState('money'); 
+
+  // Configuration
+  const REGULAR_SEASON_WEEKS = 13; // 2025: Weeks 1-13
+  const PAST_REGULAR_SEASON_WEEKS = 13; // 2024: Weeks 1-13 (Strict)
+  const WEEKLY_PRIZE = 20;
+  const CHAMPIONSHIP_PRIZE = 1000;
+  const MOTY_LOST_PLAYER_PENALTY = 0.5;
+
+  const HISTORICAL_WINNINGS = {
+    'jcardsjr': 833,
+    'djrd7122': 417
+  };
+
+  useEffect(() => {
+    if (leagueId) {
+      fetchLeagueData();
+    }
+  }, []);
+
+  useEffect(() => {
+    if ((activeTab === 'awards' || activeTab === 'past') && !nflPlayers && !loadingPlayers) {
+      fetchNflPlayers();
+    }
+    
+    if (activeTab === 'awards' && nflPlayers && rosters.length > 0) {
+      calculateCurrentAwards();
+    }
+
+    if (activeTab === 'past' && nflPlayers && leagueData?.previous_league_id && !pastAwards && !pastLoading) {
+      fetchPastSeasonData(leagueData.previous_league_id);
+    }
+  }, [activeTab, nflPlayers, rosters, leagueData]);
+
+  const fetchNflPlayers = async () => {
+    setLoadingPlayers(true);
+    try {
+      const res = await fetch('https://api.sleeper.app/v1/players/nfl');
+      const data = await res.json();
+      setNflPlayers(data);
+    } catch (e) {
+      console.error("Failed to load player DB", e);
+    } finally {
+      setLoadingPlayers(false);
+    }
+  };
+
+  // --- SHARED HELPER: VORP CALC ---
+  const calculateVorp = (playerScores, playersDb) => {
+    const baselineRanks = {
+      QB: 25, RB: 25, WR: 37, TE: 13,
+      DL: 25, LB: 25, DB: 25, K: 13, DEF: 13
+    };
+
+    const getBucket = (pos) => {
+      if (['DT', 'DE', 'DL'].includes(pos)) return 'DL';
+      if (['CB', 'S', 'DB', 'FS', 'SS'].includes(pos)) return 'DB';
+      if (['LB', 'ILB', 'OLB'].includes(pos)) return 'LB';
+      return pos;
+    };
+
+    const playersByBucket = { 
+      QB: [], RB: [], WR: [], TE: [], K: [], DEF: [],
+      DL: [], LB: [], DB: [] 
+    };
+
+    Object.entries(playerScores).forEach(([pid, score]) => {
+      const pDetails = playersDb[pid];
+      if (pDetails) {
+        const bucket = getBucket(pDetails.position);
+        if (playersByBucket[bucket]) {
+          playersByBucket[bucket].push(score);
+        }
+      }
+    });
+
+    const baselineScores = {};
+    Object.keys(baselineRanks).forEach(bucket => {
+      const scores = playersByBucket[bucket].sort((a, b) => b - a);
+      const rankIndex = baselineRanks[bucket] - 1; 
+      baselineScores[bucket] = scores[rankIndex] || 0;
+    });
+
+    return { baselineScores, getBucket };
+  };
+
+  // --- CURRENT AWARDS ---
+  const calculateCurrentAwards = () => {
+    if (!rosters.length || !nflPlayers) return;
+
+    const { baselineScores, getBucket } = calculateVorp(allPlayerScores, nflPlayers);
+    const allCandidates = [];
+
+    rosters.forEach(roster => {
+      const ownerId = roster.owner_id;
+      const ownerName = usersMap[ownerId]?.name || 'Unknown';
+      
+      if (roster.players) {
+        roster.players.forEach(playerId => {
+          const score = allPlayerScores[playerId] || 0;
+          const playerDetails = nflPlayers[playerId];
+          
+          if (playerDetails) {
+            const bucket = getBucket(playerDetails.position);
+            const baseline = baselineScores[bucket] || 0;
+            const vorp = score - baseline;
+
+            allCandidates.push({
+              playerId,
+              name: `${playerDetails.first_name} ${playerDetails.last_name}`,
+              position: playerDetails.position, 
+              bucket: bucket,
+              score: score,
+              vorp: vorp,
+              ownerName,
+              rosterId: roster.roster_id,
+              yearsExp: playerDetails.years_exp
+            });
+          }
+        });
+      }
+    });
+
+    const sortedRosters = [...rosters].sort((a, b) => {
+      if (a.settings.wins !== b.settings.wins) return b.settings.wins - a.settings.wins;
+      return b.settings.fpts - a.settings.fpts;
+    });
+    const top5RosterIds = sortedRosters.slice(0, 5).map(r => r.roster_id);
+    const mvpList = allCandidates.filter(c => top5RosterIds.includes(c.rosterId));
+    mvpList.sort((a, b) => b.vorp - a.vorp);
+    setMvpCandidates(mvpList.slice(0, 3)); 
+
+    const idpBuckets = ['DL', 'LB', 'DB'];
+    const opoyList = allCandidates.filter(c => {
+      const isQB = c.bucket === 'QB';
+      const isIDP = idpBuckets.includes(c.bucket);
+      return !isQB && !isIDP;
+    });
+    opoyList.sort((a, b) => b.vorp - a.vorp);
+    setOpoyCandidates(opoyList.slice(0, 3));
+
+    const dpoyList = allCandidates.filter(c => idpBuckets.includes(c.bucket));
+    dpoyList.sort((a, b) => b.vorp - a.vorp);
+    setDpoyCandidates(dpoyList.slice(0, 3));
+
+    const rotyList = allCandidates.filter(c => c.yearsExp === 0);
+    rotyList.sort((a, b) => b.vorp - a.vorp);
+    setRotyCandidates(rotyList.slice(0, 3));
+  };
+
+  // --- PAST AWARDS (2024) ---
+  const fetchPastSeasonData = async (prevId) => {
+    setPastLoading(true);
+    try {
+      const [usersRes, rostersRes] = await Promise.all([
+        fetch(`https://api.sleeper.app/v1/league/${prevId}/users`),
+        fetch(`https://api.sleeper.app/v1/league/${prevId}/rosters`)
+      ]);
+      
+      const users = await usersRes.json();
+      const rosters = await rostersRes.json();
+      
+      const pUsersMap = {};
+      users.forEach(u => pUsersMap[u.user_id] = { name: u.display_name, avatar: u.avatar });
+
+      const pRosterMap = {};
+      const pManagerScores = {};
+      rosters.forEach(r => {
+        pRosterMap[r.roster_id] = r.owner_id;
+        pManagerScores[r.roster_id] = 0;
+      });
+
+      const pAcquiredMap = {};
+      const pLostPlayersMap = {};
+
+      try {
+        const draftsRes = await fetch(`https://api.sleeper.app/v1/league/${prevId}/drafts`);
+        const drafts = await draftsRes.json();
+        if (drafts[0]?.draft_id) {
+          const picksRes = await fetch(`https://api.sleeper.app/v1/draft/${drafts[0].draft_id}/picks`);
+          const picks = await picksRes.json();
+          picks.forEach(pick => {
+            if (!pAcquiredMap[pick.roster_id]) pAcquiredMap[pick.roster_id] = new Set();
+            pAcquiredMap[pick.roster_id].add(pick.player_id);
+          });
+        }
+      } catch (e) { console.log("Past draft fetch failed", e); }
+
+      const pWeeks = Array.from({ length: 17 }, (_, i) => i + 1);
+      const pPlayerScores = {};
+
+      // BATCHING
+      const chunkSize = 4;
+      for (let i = 0; i < pWeeks.length; i += chunkSize) {
+        const chunk = pWeeks.slice(i, i + chunkSize);
+        await Promise.all(chunk.map(async (week) => {
+            try {
+                // Trans
+                const trRes = await fetch(`https://api.sleeper.app/v1/league/${prevId}/transactions/${week}`);
+                if (trRes.ok) {
+                    const trans = await trRes.json();
+                    trans.forEach(t => {
+                        if (t.status === 'complete') {
+                        if (t.adds) Object.entries(t.adds).forEach(([pid, rid]) => {
+                            if (!pAcquiredMap[rid]) pAcquiredMap[rid] = new Set();
+                            pAcquiredMap[rid].add(pid);
+                        });
+                        if (t.drops) Object.entries(t.drops).forEach(([pid, rid]) => {
+                            if (!pLostPlayersMap[rid]) pLostPlayersMap[rid] = [];
+                            pLostPlayersMap[rid].push({ playerId: pid, weekLost: week });
+                        });
+                        }
+                    });
+                }
+
+                // Matchups
+                const mRes = await fetch(`https://api.sleeper.app/v1/league/${prevId}/matchups/${week}`);
+                if (mRes.ok) {
+                    const ms = await mRes.json();
+                    ms.forEach(m => {
+                        // MOTY Logic
+                        if (m.starters) {
+                        m.starters.forEach(starterId => {
+                            const pts = m.players_points?.[starterId] || 0;
+                            if (pAcquiredMap[m.roster_id]?.has(starterId)) pManagerScores[m.roster_id] += pts;
+                            Object.keys(pLostPlayersMap).forEach(loserRosterId => {
+                                const losses = pLostPlayersMap[loserRosterId];
+                                const lostRecord = losses.find(l => l.playerId === starterId && week >= l.weekLost);
+                                if (lostRecord) pManagerScores[loserRosterId] -= (pts * MOTY_LOST_PLAYER_PENALTY);
+                            });
+                        });
+                        }
+                        
+                        // Awards (Regular Season Weeks 1-13 STRICT for 2024)
+                        if (week <= PAST_REGULAR_SEASON_WEEKS) {
+                            if (m.players_points) {
+                                Object.entries(m.players_points).forEach(([pid, pts]) => {
+                                    pPlayerScores[pid] = (pPlayerScores[pid] || 0) + pts;
+                                });
+                            }
+                        }
+                    });
+                }
+            } catch (e) {
+                console.log(`Failed to fetch past data for week ${week}`, e);
+            }
+        }));
+      }
+
+      // --- CALCULATE PAST AWARDS ---
+      const { baselineScores, getBucket } = calculateVorp(pPlayerScores, nflPlayers);
+      const pCandidates = [];
+
+      rosters.forEach(roster => {
+        const ownerId = roster.owner_id;
+        const ownerName = pUsersMap[ownerId]?.name || 'Unknown';
+        if (roster.players) {
+          roster.players.forEach(playerId => {
+            const score = pPlayerScores[playerId] || 0;
+            const playerDetails = nflPlayers[playerId];
+            if (playerDetails) {
+              const bucket = getBucket(playerDetails.position);
+              const baseline = baselineScores[bucket] || 0;
+              pCandidates.push({
+                playerId,
+                name: `${playerDetails.first_name} ${playerDetails.last_name}`,
+                position: playerDetails.position,
+                bucket,
+                score,
+                vorp: score - baseline,
+                ownerName,
+                rosterId: roster.roster_id,
+                yearsExp: playerDetails.years_exp 
+              });
+            }
+          });
+        }
+      });
+
+      const pSortedRosters = [...rosters].sort((a, b) => {
+        if (a.settings.wins !== b.settings.wins) return b.settings.wins - a.settings.wins;
+        return b.settings.fpts - a.settings.fpts;
+      });
+      const pTop5Ids = pSortedRosters.slice(0, 5).map(r => r.roster_id);
+      
+      // EXTRACT SINGLE WINNER (Array[0])
+      const pMvp = pCandidates.filter(c => pTop5Ids.includes(c.rosterId)).sort((a, b) => b.vorp - a.vorp).slice(0, 1)[0] || null;
+      const idpBuckets = ['DL', 'LB', 'DB'];
+      const pOpoy = pCandidates.filter(c => c.bucket !== 'QB' && !idpBuckets.includes(c.bucket)).sort((a, b) => b.vorp - a.vorp).slice(0, 1)[0] || null;
+      const pDpoy = pCandidates.filter(c => idpBuckets.includes(c.bucket)).sort((a, b) => b.vorp - a.vorp).slice(0, 1)[0] || null;
+      const pRoty = pCandidates.filter(c => c.yearsExp === 1).sort((a, b) => b.vorp - a.vorp).slice(0, 1)[0] || null;
+
+      const pMoty = Object.entries(pManagerScores)
+        .map(([rid, score]) => ({
+          rosterId: parseInt(rid),
+          ownerId: pRosterMap[rid],
+          name: pUsersMap[pRosterMap[rid]]?.name,
+          avatar: pUsersMap[pRosterMap[rid]]?.avatar,
+          score
+        }))
+        .filter(t => pTop5Ids.includes(t.rosterId))
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 1)[0] || null;
+
+      // 6. PHDOTT (Winner Player Wk 15-17)
+      let pPhdott = null;
+      try {
+        const bRes = await fetch(`https://api.sleeper.app/v1/league/${prevId}/winners_bracket`);
+        const bracket = await bRes.json();
+        const maxRound = Math.max(...bracket.map(m => m.r));
+        const final = bracket.find(m => m.r === maxRound);
+        
+        if (final && final.w) {
+           const champId = final.w;
+           const champOwnerId = pRosterMap[champId];
+           const champOwnerName = pUsersMap[champOwnerId]?.name || 'Unknown';
+           
+           const playoffPlayerPoints = {};
+
+           await Promise.all([15, 16, 17].map(async wk => {
+              const mRes = await fetch(`https://api.sleeper.app/v1/league/${prevId}/matchups/${wk}`);
+              const ms = await mRes.json();
+              const cm = ms.find(m => m.roster_id === champId);
+              if (cm && cm.starters && cm.players_points) {
+                  cm.starters.forEach(starterId => {
+                      const pts = cm.players_points[starterId] || 0;
+                      playoffPlayerPoints[starterId] = (playoffPlayerPoints[starterId] || 0) + pts;
+                  });
+              }
+           }));
+
+           // Find max player
+           let maxPts = -1;
+           let bestPid = null;
+           Object.entries(playoffPlayerPoints).forEach(([pid, pts]) => {
+               if (pts > maxPts) {
+                   maxPts = pts;
+                   bestPid = pid;
+               }
+           });
+
+           if (bestPid && nflPlayers[bestPid]) {
+               pPhdott = {
+                   name: `${nflPlayers[bestPid].first_name} ${nflPlayers[bestPid].last_name}`,
+                   position: nflPlayers[bestPid].position,
+                   score: maxPts,
+                   ownerName: champOwnerName,
+                   playerId: bestPid
+               };
+           }
+        }
+      } catch (e) {}
+
+      setPastAwards({
+        mvp: pMvp,
+        opoy: pOpoy,
+        dpoy: pDpoy,
+        roty: pRoty,
+        moty: pMoty,
+        phdott: pPhdott
+      });
+
+    } catch (e) {
+      console.error("Past data error", e);
+    } finally {
+      setPastLoading(false);
+    }
+  };
+
+  // --- INITIAL DATA LOAD ---
+  const fetchLeagueData = async () => {
+    if (!leagueId) return;
+    setLoading(true);
+    setError(null);
+    
+    setMvpCandidates([]); setOpoyCandidates([]); setDpoyCandidates([]); setRotyCandidates([]);
+    setMotyCandidates([]); setPhdottWinner(null);
+
+    try {
+      const leagueRes = await fetch(`https://api.sleeper.app/v1/league/${leagueId}`);
+      if (!leagueRes.ok) throw new Error('League not found.');
+      const league = await leagueRes.json();
+      setLeagueData(league);
+
+      const usersRes = await fetch(`https://api.sleeper.app/v1/league/${leagueId}/users`);
+      const users = await usersRes.json();
+      
+      const earningsMap = {}; 
+      const slurperMap = {};
+      const uMap = {};
+      const managerScores = {}; 
+
+      users.forEach(u => {
+        uMap[u.user_id] = { name: u.display_name, avatar: u.avatar };
+        const historicalAmount = HISTORICAL_WINNINGS[u.display_name?.toLowerCase()] || 0;
+        earningsMap[u.user_id] = {
+          ownerId: u.user_id,
+          name: u.display_name,
+          avatar: u.avatar,
+          total: historicalAmount,
+          historical: historicalAmount,
+          seasonWinnings: 0,
+          wins: 0,
+          isChamp: false
+        };
+        slurperMap[u.user_id] = {
+          ownerId: u.user_id,
+          name: u.display_name,
+          avatar: u.avatar,
+          count: 0
+        };
+      });
+      setUsersMap(uMap);
+
+      const rostersRes = await fetch(`https://api.sleeper.app/v1/league/${leagueId}/rosters`);
+      const rostersData = await rostersRes.json();
+      setRosters(rostersData);
+
+      const sortedRostersData = [...rostersData].sort((a, b) => {
+        if (a.settings.wins !== b.settings.wins) return b.settings.wins - a.settings.wins;
+        return b.settings.fpts - a.settings.fpts;
+      });
+      const top5EligibleRosterIds = sortedRostersData.slice(0, 5).map(r => r.roster_id);
+
+      const rosterMap = {}; 
+      rostersData.forEach(r => {
+        rosterMap[r.roster_id] = r.owner_id;
+        managerScores[r.roster_id] = 0;
+      });
+
+      const acquiredMap = {}; 
+      const lostPlayersMap = {}; 
+
+      try {
+        const draftsRes = await fetch(`https://api.sleeper.app/v1/league/${leagueId}/drafts`);
+        const drafts = await draftsRes.json();
+        const draftId = drafts[0]?.draft_id;
+        if (draftId) {
+          const picksRes = await fetch(`https://api.sleeper.app/v1/draft/${draftId}/picks`);
+          const picks = await picksRes.json();
+          picks.forEach(pick => {
+            if (!acquiredMap[pick.roster_id]) acquiredMap[pick.roster_id] = new Set();
+            acquiredMap[pick.roster_id].add(pick.player_id);
+          });
+        }
+      } catch (e) { console.warn("Draft fetch failed", e); }
+
+      const weeksToCheck = Array.from({ length: REGULAR_SEASON_WEEKS }, (_, i) => i + 1);
+      const playerScoreMap = {}; 
+
+      await Promise.all(weeksToCheck.map(async (week) => {
+        try {
+          const transRes = await fetch(`https://api.sleeper.app/v1/league/${leagueId}/transactions/${week}`);
+          const transactions = await transRes.json();
+          
+          transactions.forEach(t => {
+            if (t.status === 'complete') {
+              if (t.adds) {
+                Object.entries(t.adds).forEach(([playerId, rosterId]) => {
+                  if (!acquiredMap[rosterId]) acquiredMap[rosterId] = new Set();
+                  acquiredMap[rosterId].add(playerId);
+                });
+              }
+              if (t.drops) {
+                Object.entries(t.drops).forEach(([playerId, rosterId]) => {
+                  if (!lostPlayersMap[rosterId]) lostPlayersMap[rosterId] = [];
+                  lostPlayersMap[rosterId].push({ playerId, weekLost: week });
+                });
+              }
+            }
+          });
+
+          const matchRes = await fetch(`https://api.sleeper.app/v1/league/${leagueId}/matchups/${week}`);
+          const matchups = await matchRes.json();
+          if (!matchups || matchups.length === 0) return;
+
+          let maxScore = -1;
+          let minScore = 10000;
+          let weekValid = false;
+
+          matchups.forEach(m => {
+            if (m.points > maxScore) maxScore = m.points;
+            if (m.points < minScore) minScore = m.points;
+            if (m.points > 0) weekValid = true;
+
+            if (m.starters && m.starters.length > 0) {
+              m.starters.forEach(starterId => {
+                const pts = m.players_points?.[starterId] || 0;
+
+                // --- MOTY Logic ---
+                if (acquiredMap[m.roster_id] && acquiredMap[m.roster_id].has(starterId)) {
+                   managerScores[m.roster_id] += pts;
+                }
+                Object.keys(lostPlayersMap).forEach(loserRosterId => {
+                    const losses = lostPlayersMap[loserRosterId];
+                    const lostRecord = losses.find(l => l.playerId === starterId && week >= l.weekLost);
+                    if (lostRecord) {
+                        managerScores[loserRosterId] -= (pts * MOTY_LOST_PLAYER_PENALTY);
+                    }
+                });
+              });
+            }
+
+            if (m.players_points) {
+              Object.entries(m.players_points).forEach(([pid, pts]) => {
+                playerScoreMap[pid] = (playerScoreMap[pid] || 0) + pts;
+              });
+            }
+          });
+
+          if (!weekValid) return;
+
+          const winners = matchups.filter(m => m.points === maxScore);
+          if (winners.length > 0) {
+            const prizePerWinner = WEEKLY_PRIZE / winners.length;
+            winners.forEach(w => {
+              const ownerId = rosterMap[w.roster_id];
+              if (earningsMap[ownerId]) {
+                earningsMap[ownerId].total += prizePerWinner;
+                earningsMap[ownerId].seasonWinnings += prizePerWinner;
+                earningsMap[ownerId].wins += (1 / winners.length);
+              }
+            });
+          }
+          const losers = matchups.filter(m => m.points === minScore);
+          losers.forEach(l => {
+            const ownerId = rosterMap[l.roster_id];
+            if (slurperMap[ownerId]) {
+              slurperMap[ownerId].count += 1;
+            }
+          });
+        } catch (err) {
+          console.warn(`Week ${week} data missing`);
+        }
+      }));
+
+      const motyList = Object.entries(managerScores)
+        .map(([rosterId, score]) => {
+          const ownerId = rosterMap[rosterId];
+          const user = uMap[ownerId];
+          return {
+            rosterId: parseInt(rosterId),
+            ownerId,
+            name: user?.name || 'Unknown',
+            avatar: user?.avatar,
+            score: score
+          };
+        })
+        .filter(team => top5EligibleRosterIds.includes(team.rosterId)) 
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 3);
+
+      setMotyCandidates(motyList);
+      setAllPlayerScores(playerScoreMap);
+
+      // --- CURRENT PHDOTT LOGIC ---
+      try {
+        const bracketRes = await fetch(`https://api.sleeper.app/v1/league/${leagueId}/winners_bracket`);
+        const bracket = await bracketRes.json();
+        
+        if (bracket && bracket.length > 0) {
+            const maxRound = Math.max(...bracket.map(m => m.r));
+            const finalsMatch = bracket.find(m => m.r === maxRound);
+            
+            if (finalsMatch && finalsMatch.w) {
+                const winnerRosterId = finalsMatch.w;
+                const winnerOwnerId = rosterMap[winnerRosterId];
+                const winnerOwnerName = uMap[winnerOwnerId]?.name || 'Champion';
+
+                if (earningsMap[winnerOwnerId]) {
+                    earningsMap[winnerOwnerId].total += CHAMPIONSHIP_PRIZE;
+                    earningsMap[winnerOwnerId].seasonWinnings += CHAMPIONSHIP_PRIZE;
+                    earningsMap[winnerOwnerId].isChamp = true;
+                }
+
+                // Calculate highest scoring PLAYER for champ in playoffs
+                const playoffPlayerPoints = {};
+                await Promise.all([15, 16, 17].map(async (wk) => {
+                    try {
+                        const mRes = await fetch(`https://api.sleeper.app/v1/league/${leagueId}/matchups/${wk}`);
+                        const ms = await mRes.json();
+                        const champMatchup = ms.find(m => m.roster_id === winnerRosterId);
+                        if (champMatchup && champMatchup.starters && champMatchup.players_points) {
+                            champMatchup.starters.forEach(starterId => {
+                                const pts = champMatchup.players_points[starterId] || 0;
+                                playoffPlayerPoints[starterId] = (playoffPlayerPoints[starterId] || 0) + pts;
+                            });
+                        }
+                    } catch (e) { console.log("Failed to fetch playoff week", wk); }
+                }));
+
+                // Find max player
+                let maxPts = -1;
+                let bestPid = null;
+                Object.entries(playoffPlayerPoints).forEach(([pid, pts]) => {
+                    if (pts > maxPts) {
+                        maxPts = pts;
+                        bestPid = pid;
+                    }
+                });
+
+                if (bestPid) {
+                    setPhdottWinner({
+                        playerId: bestPid, 
+                        score: maxPts,
+                        ownerName: winnerOwnerName
+                    });
+                }
+            }
+        }
+      } catch (e) { console.log("No playoffs yet"); }
+
+      const sortedMoney = Object.values(earningsMap)
+        .filter(p => p.total > 0)
+        .sort((a, b) => b.total - a.total);
+
+      const sortedSlurpers = Object.values(slurperMap)
+        .filter(p => p.count > 0)
+        .sort((a, b) => b.count - a.count);
+
+      setMoneyLeaders(sortedMoney);
+      setSlurperLeaders(sortedSlurpers);
+
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const fmtMoney = (amt) => new Intl.NumberFormat('en-US', {
+    style: 'currency', currency: 'USD', maximumFractionDigits: 0
+  }).format(amt);
+
+  const getThemeColors = () => {
+    if (activeTab === 'slurpers') return { bg: 'bg-red-950/30', border: 'border-red-900/30', text: 'text-red-500' };
+    if (activeTab === 'awards') return { bg: 'bg-purple-950/30', border: 'border-purple-900/30', text: 'text-purple-400' };
+    if (activeTab === 'past') return { bg: 'bg-cyan-950/30', border: 'border-cyan-900/30', text: 'text-cyan-400' };
+    return { bg: 'bg-slate-950', border: 'border-slate-800', text: 'text-emerald-400' };
+  };
+  const theme = getThemeColors();
+
+  const AwardSection = ({ title, icon: Icon, color, candidates, isSingleWinner = false, hideScore = false }) => {
+    const getSingleWinnerInfo = (candidate) => {
+        if (!candidate) return null;
+        if (candidate.name && !candidate.playerId) return candidate;
+        if (candidate.playerId && nflPlayers && nflPlayers[candidate.playerId]) {
+            const p = nflPlayers[candidate.playerId];
+            return {
+                name: `${p.first_name} ${p.last_name}`,
+                position: p.position,
+                score: candidate.score,
+                vorp: candidate.vorp,
+                playerId: candidate.playerId,
+                ownerName: candidate.ownerName
+            };
+        }
+        return { name: 'Loading...', score: 0 };
+    };
+
+    const winner = isSingleWinner ? getSingleWinnerInfo(candidates) : null;
+
+    return (
+        <div>
+        <div className="flex items-center gap-3 mb-4 mt-8">
+            <Icon className={`w-6 h-6 ${color} fill-current`} />
+            <h2 className="text-2xl font-bold text-white">{title}</h2>
+        </div>
+        <div className={`bg-slate-800 border border-slate-700 rounded-2xl overflow-hidden shadow-xl ${color.replace('text-', 'shadow-')}/10`}>
+            <div className="divide-y divide-slate-700">
+            {isSingleWinner ? (
+                winner && winner.name !== 'Loading...' ? (
+                    <div className="p-6 flex items-center gap-5 bg-gradient-to-r from-slate-800 to-slate-800/50">
+                        <div className="w-16 h-16 rounded-full bg-slate-700 overflow-hidden border-2 border-slate-600 relative flex-shrink-0 shadow-lg shadow-purple-500/20">
+                            <img 
+                            src={winner.playerId ? `https://sleepercdn.com/content/nfl/players/${winner.playerId}.jpg` : `https://ui-avatars.com/api/?name=${winner.name}&background=random`}
+                            alt={winner.name}
+                            className="w-full h-full object-cover"
+                            />
+                        </div>
+                        <div>
+                            <h3 className={`font-black text-2xl text-white`}>
+                                {winner.name}
+                            </h3>
+                            <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-3 text-sm text-slate-300 mt-1">
+                                {!hideScore && winner.score > 0 && (
+                                    <div>
+                                        <span className={`${color} font-bold`}>{winner.score.toFixed(2)}</span>
+                                        <span className="text-slate-500 ml-1">Points</span>
+                                    </div>
+                                )}
+                                {winner.ownerName && (
+                                    <div className="flex items-center gap-1 text-xs text-slate-400 bg-slate-700/50 px-2 py-0.5 rounded">
+                                        {title.includes("Manager") ? <Briefcase className="w-3 h-3 text-pink-500" /> : <Crown className="w-3 h-3 text-yellow-500" />}
+                                        <span>{winner.ownerName}</span>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                ) : (
+                    <div className="p-8 text-center text-slate-500">Winner not found.</div>
+                )
+            ) : (
+                candidates.map((item, idx) => (
+                    <div key={item.playerId || item.ownerId} className="p-4 sm:p-5 flex items-center justify-between hover:bg-slate-700/30 transition-colors group">
+                        <div className="flex items-center gap-4 w-full">
+                            <div className={`font-mono text-xl font-bold w-8 text-center ${idx === 0 ? color : 'text-slate-500'}`}>
+                            {idx + 1}
+                            </div>
+                            
+                            <div className="w-12 h-12 rounded-full bg-slate-700 overflow-hidden border-2 border-slate-600 relative flex-shrink-0">
+                                <img 
+                                src={item.playerId 
+                                    ? `https://sleepercdn.com/content/nfl/players/${item.playerId}.jpg` 
+                                    : (item.avatar ? `https://sleepercdn.com/avatars/${item.avatar}` : `https://ui-avatars.com/api/?name=${item.name}&background=random`)}
+                                onError={(e) => {e.target.src = `https://ui-avatars.com/api/?name=${item.name}&background=random`}}
+                                alt={item.name}
+                                className="w-full h-full object-cover transform translate-y-1 scale-125"
+                                />
+                            </div>
+
+                            <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                                <h3 className={`font-bold text-white text-lg truncate group-hover:${color.replace('text-', 'text-').replace('500', '300')} transition-colors`}>
+                                {item.name}
+                                </h3>
+                                {item.position && (
+                                <span className="text-xs font-bold px-1.5 py-0.5 rounded bg-slate-700 text-slate-300">
+                                    {item.position}
+                                </span>
+                                )}
+                            </div>
+                            
+                            {item.ownerName && (
+                                <div className="flex items-center gap-1.5 text-xs text-slate-400 mt-0.5">
+                                <User className="w-3 h-3" />
+                                <span className="truncate max-w-[120px]">{item.ownerName}</span>
+                                </div>
+                            )}
+                            </div>
+                        </div>
+                    </div>
+                ))
+            )}
+            {(!isSingleWinner && candidates.length === 0) && (
+                <div className="p-8 text-center text-slate-500">No data available.</div>
+            )}
+            </div>
+        </div>
+        </div>
+    );
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-900 text-slate-100 font-sans selection:bg-indigo-500 selection:text-white pb-20">
+      <div className={`border-b pt-10 pb-16 px-6 relative overflow-hidden transition-all duration-500 ${theme.bg} ${theme.border}`}>
+        <div className="absolute top-0 left-0 w-full h-full overflow-hidden opacity-10 pointer-events-none">
+            <div className={`absolute -top-20 -left-20 w-96 h-96 rounded-full blur-3xl transition-colors duration-500 ${activeTab === 'money' ? 'bg-indigo-500' : activeTab === 'slurpers' ? 'bg-red-600' : activeTab === 'past' ? 'bg-cyan-600' : 'bg-purple-600'}`}></div>
+            <div className={`absolute top-20 right-0 w-64 h-64 rounded-full blur-3xl transition-colors duration-500 ${activeTab === 'money' ? 'bg-emerald-500' : activeTab === 'slurpers' ? 'bg-orange-700' : activeTab === 'past' ? 'bg-blue-500' : 'bg-pink-600'}`}></div>
+        </div>
+
+        <div className="max-w-4xl mx-auto text-center space-y-4 relative z-10">
+          <div className="flex flex-wrap justify-center mb-6">
+            <div className="p-1.5 bg-slate-800/50 backdrop-blur-sm rounded-xl border border-slate-700 flex flex-wrap gap-1 justify-center">
+              {[
+                { id: 'money', icon: DollarSign, label: 'Money List', color: 'bg-emerald-500 shadow-emerald-500/20' },
+                { id: 'slurpers', icon: Ghost, label: 'Slurpers', color: 'bg-red-500 shadow-red-500/20' },
+                { id: 'awards', icon: Medal, label: 'Awards Race', color: 'bg-purple-500 shadow-purple-500/20' },
+                { id: 'past', icon: History, label: 'Past Awards', color: 'bg-cyan-500 shadow-cyan-500/20' },
+              ].map(tab => (
+                <button
+                  key={tab.id}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`flex items-center gap-2 px-4 sm:px-6 py-2.5 rounded-lg font-bold text-sm transition-all whitespace-nowrap ${activeTab === tab.id ? `${tab.color} text-white shadow-lg` : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/50'}`}
+                >
+                  <tab.icon className="w-4 h-4" />
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <h1 className="text-4xl sm:text-5xl md:text-6xl font-black bg-gradient-to-br from-white via-slate-200 to-slate-500 bg-clip-text text-transparent tracking-tight">
+            {activeTab === 'money' && 'All-Time Money'}
+            {activeTab === 'slurpers' && 'All-Time Slurpers'}
+            {activeTab === 'awards' && 'Awards Races'}
+            {activeTab === 'past' && '2024 Awards'}
+          </h1>
+          <p className="text-slate-400 text-lg max-w-xl mx-auto">
+            {leagueData ? leagueData.name : 'Loading League...'}
+          </p>
+        </div>
+      </div>
+
+      <div className="max-w-3xl mx-auto px-4 -mt-10 relative z-20">
+        {loading && <div className="flex justify-center py-12"><Loader2 className="animate-spin w-12 h-12 text-slate-500" /></div>}
+        {error && <Card className="p-6 mb-8 bg-red-900/20 border-red-500/50"><div className="flex items-center gap-3 text-red-400"><AlertCircle className="w-6 h-6 flex-shrink-0" /><p>{error}</p></div></Card>}
+
+        {!loading && !error && activeTab === 'money' && (
+          <div className="space-y-4 animate-in fade-in slide-in-from-bottom-8 duration-500">
+            {moneyLeaders.map((leader, index) => (
+              <div key={leader.ownerId} className="group relative bg-slate-800 hover:bg-slate-750 border border-slate-700 hover:border-emerald-500/50 rounded-2xl p-4 sm:p-6 transition-all shadow-lg hover:shadow-emerald-900/20 overflow-hidden">
+                {leader.isChamp && <div className="absolute inset-0 bg-gradient-to-r from-yellow-500/10 to-transparent pointer-events-none" />}
+                <div className="flex items-center justify-between relative z-10">
+                  <div className="flex items-center gap-4 sm:gap-6">
+                    <div className={`text-2xl sm:text-3xl font-black italic w-12 text-center ${index === 0 ? 'text-yellow-400' : index === 1 ? 'text-slate-300' : index === 2 ? 'text-orange-400' : 'text-slate-600'}`}>{index + 1}</div>
+                    <div className="relative">
+                      <img src={leader.avatar ? `https://sleepercdn.com/avatars/${leader.avatar}` : `https://ui-avatars.com/api/?name=${leader.name}`} alt={leader.name} className={`w-14 h-14 sm:w-16 sm:h-16 rounded-2xl object-cover bg-slate-900 ${leader.isChamp ? 'ring-2 ring-yellow-400' : ''}`} />
+                      {leader.isChamp && <div className="absolute -top-3 -right-3 bg-yellow-400 text-slate-900 p-1.5 rounded-full shadow-lg border-2 border-slate-800"><Crown className="w-4 h-4" /></div>}
+                    </div>
+                    <div>
+                      <h3 className="text-xl sm:text-2xl font-bold text-white group-hover:text-emerald-300 transition-colors">{leader.name}</h3>
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs sm:text-sm text-slate-400 mt-1">
+                        {leader.historical > 0 && <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-slate-500"></span>Prev: {fmtMoney(leader.historical)}</span>}
+                        {leader.seasonWinnings > 0 && <span className="flex items-center gap-1 text-emerald-400"><span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>'25 Season: +{fmtMoney(leader.seasonWinnings)}</span>}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="text-right pl-4">
+                    <div className="text-xs text-slate-500 uppercase font-bold tracking-wider mb-1">Total</div>
+                    <div className="text-2xl sm:text-4xl font-black text-white tracking-tight">{fmtMoney(leader.total)}</div>
+                  </div>
+                </div>
+              </div>
+            ))}
+            {moneyLeaders.length === 0 && <div className="text-center p-12 text-slate-500 bg-slate-800/50 rounded-2xl border border-slate-800 border-dashed"><Wallet className="w-12 h-12 mx-auto mb-4 opacity-20" /><p className="text-lg">No money recorded yet.</p></div>}
+          </div>
+        )}
+
+        {!loading && !error && activeTab === 'slurpers' && (
+          <div className="space-y-4 animate-in fade-in slide-in-from-bottom-8 duration-500">
+             {slurperLeaders.map((leader, index) => (
+              <div key={leader.ownerId} className="group relative bg-slate-800 hover:bg-slate-750 border border-slate-700 hover:border-red-500/50 rounded-2xl p-4 sm:p-6 transition-all shadow-lg hover:shadow-red-900/20 overflow-hidden">
+                <div className="flex items-center justify-between relative z-10">
+                  <div className="flex items-center gap-4 sm:gap-6">
+                    <div className="text-2xl sm:text-3xl font-black italic w-12 text-center text-slate-600">{index + 1}</div>
+                    <div className="relative">
+                      <img src={leader.avatar ? `https://sleepercdn.com/avatars/${leader.avatar}` : `https://ui-avatars.com/api/?name=${leader.name}`} alt={leader.name} className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl object-cover bg-slate-900 grayscale opacity-80 group-hover:grayscale-0 group-hover:opacity-100 transition-all" />
+                       <div className="absolute -bottom-2 -right-2 bg-red-900/80 text-red-200 p-1 rounded-full border border-red-700"><ThumbsDown className="w-3 h-3" /></div>
+                    </div>
+                    <div>
+                      <h3 className="text-xl sm:text-2xl font-bold text-slate-300 group-hover:text-red-300 transition-colors">{leader.name}</h3>
+                      <div className="flex items-center gap-2 text-xs sm:text-sm text-red-400 mt-1"><Ghost className="w-3 h-3" />Slurper of the week {leader.count}x</div>
+                    </div>
+                  </div>
+                  <div className="text-right pl-4">
+                    <div className="text-xs text-red-900/50 uppercase font-bold tracking-wider mb-1">Slurps</div>
+                    <div className="text-2xl sm:text-4xl font-black text-red-500 tracking-tight">{leader.count}</div>
+                  </div>
+                </div>
+              </div>
+            ))}
+            {slurperLeaders.length === 0 && <div className="text-center p-12 text-slate-500 bg-slate-800/50 rounded-2xl border border-slate-800 border-dashed"><Ghost className="w-12 h-12 mx-auto mb-4 opacity-20" /><p className="text-lg">No slurpers found yet.</p></div>}
+          </div>
+        )}
+
+        {!loading && !error && activeTab === 'awards' && (
+          <div className="animate-in fade-in slide-in-from-bottom-8 duration-500 space-y-8">
+            {loadingPlayers ? (
+              <div className="p-12 text-center text-purple-400 bg-slate-800/50 rounded-xl border border-dashed border-purple-500/30">
+                <Loader2 className="w-8 h-8 animate-spin mx-auto mb-2" />
+                <p>Fetching Sleeper Player Database...</p>
+              </div>
+            ) : (
+              <>
+                <AwardSection title="Put His Dick on the Table" icon={Gavel} color="text-violet-400" candidates={phdottWinner} isSingleWinner={true} />
+                <AwardSection title="Manager of the Year" icon={Briefcase} color="text-pink-500" candidates={motyCandidates} />
+                <AwardSection title="MVP Race" icon={Star} color="text-yellow-400" candidates={mvpCandidates} />
+                <AwardSection title="Offensive Player of the Year" icon={Flame} color="text-orange-500" candidates={opoyCandidates} />
+                <AwardSection title="Defensive Player of the Year" icon={Shield} color="text-blue-500" candidates={dpoyCandidates} />
+                <AwardSection title="Rookie of the Year" icon={Sparkles} color="text-cyan-400" candidates={rotyCandidates} />
+              </>
+            )}
+          </div>
+        )}
+
+        {!loading && !error && activeTab === 'past' && (
+          <div className="animate-in fade-in slide-in-from-bottom-8 duration-500 space-y-8">
+            {pastLoading ? (
+              <div className="p-12 text-center text-cyan-400 bg-slate-800/50 rounded-xl border border-dashed border-cyan-500/30">
+                <Loader2 className="w-8 h-8 animate-spin mx-auto mb-2" />
+                <p>Time Traveling to 2024...</p>
+              </div>
+            ) : pastAwards ? (
+              <>
+                <AwardSection title="Put His Dick on the Table" icon={Gavel} color="text-violet-400" candidates={pastAwards.phdott} isSingleWinner={true} hideScore={true} />
+                <AwardSection title="Manager of the Year" icon={Briefcase} color="text-pink-500" candidates={pastAwards.moty} isSingleWinner={true} hideScore={true} />
+                <AwardSection title="MVP" icon={Star} color="text-yellow-400" candidates={pastAwards.mvp} isSingleWinner={true} hideScore={true} />
+                <AwardSection title="Offensive Player of the Year" icon={Flame} color="text-orange-500" candidates={pastAwards.opoy} isSingleWinner={true} hideScore={true} />
+                <AwardSection title="Defensive Player of the Year" icon={Shield} color="text-blue-500" candidates={pastAwards.dpoy} isSingleWinner={true} hideScore={true} />
+                <AwardSection title="Rookie of the Year" icon={Sparkles} color="text-cyan-400" candidates={pastAwards.roty} isSingleWinner={true} hideScore={true} />
+              </>
+            ) : (
+              <div className="p-12 text-center text-slate-500">No past season data found.</div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+
